@@ -1,0 +1,778 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GTA: Open City</title>
+<style>
+* { box-sizing:border-box; }
+body {
+  margin:0; overflow:hidden;
+  background:#101820;
+  font-family:Arial,sans-serif;
+  color:white;
+}
+canvas {
+  display:block;
+  width:100vw;
+  height:100vh;
+  cursor:crosshair;
+}
+#hud {
+  position:absolute;top:15px;left:15px;
+  width:230px;
+  background:#101820dd;
+  border:1px solid #ffffff33;
+  border-radius:10px;
+  padding:12px;
+  pointer-events:none;
+}
+.stat { margin:7px 0; font-size:13px; }
+.bar {
+  height:9px;background:#333;
+  border-radius:5px;overflow:hidden;
+  margin-top:4px;
+}
+.fill { height:100%;width:100%; }
+#health {background:#30db70}
+#armor {background:#369bff}
+#map {
+  position:absolute;right:15px;top:15px;
+  width:155px;height:155px;
+  border:2px solid white;
+  background:#18232b;
+  border-radius:8px;
+}
+#help {
+  position:absolute;bottom:15px;left:15px;
+  padding:10px 14px;
+  background:#101820dd;
+  border-radius:8px;
+  font-size:12px;
+  line-height:1.7;
+}
+#message {
+  position:absolute;top:45%;
+  width:100%;text-align:center;
+  font-size:25px;font-weight:bold;
+  text-shadow:2px 2px black;
+  pointer-events:none;
+}
+#stars {color:#ffdc40;font-size:20px}
+#title {
+  font-weight:bold;font-size:18px;
+  color:#48e5a0;
+}
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+<canvas id="map"></canvas>
+
+<div id="hud">
+  <div id="title">GTA: OPEN CITY</div>
+  <div class="stat">HEALTH
+    <div class="bar"><div id="health" class="fill"></div></div>
+  </div>
+  <div class="stat">ARMOUR
+    <div class="bar"><div id="armor" class="fill"></div></div>
+  </div>
+  <div class="stat">MONEY: <span id="money">$500</span></div>
+  <div class="stat">WANTED: <span id="stars">☆☆☆☆☆</span></div>
+  <div class="stat">WEAPON: PISTOL</div>
+  <div class="stat">AMMO: <span id="ammo">∞</span></div>
+  <div class="stat">STATUS: <span id="status">ON FOOT</span></div>
+</div>
+
+<div id="help">
+  <b>CONTROLS</b><br>
+  WASD / ARROWS - Move / Drive<br>
+  SHIFT - Sprint<br>
+  E - Enter / Exit vehicle<br>
+  LEFT CLICK - Shoot<br>
+  MOUSE - Aim<br>
+  R - Respawn after death
+</div>
+
+<div id="message"></div>
+
+<script>
+"use strict";
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const mapCanvas = document.getElementById("map");
+const mapCtx = mapCanvas.getContext("2d");
+
+let W=innerWidth,H=innerHeight;
+canvas.width=W;canvas.height=H;
+mapCanvas.width=155;mapCanvas.height=155;
+
+addEventListener("resize",()=>{
+  W=innerWidth;H=innerHeight;
+  canvas.width=W;canvas.height=H;
+});
+
+const WORLD_W=2600,WORLD_H=2200;
+const ROAD=120, BLOCK=400, STEP=BLOCK+ROAD;
+const keys={};
+let mouse={x:W/2,y:H/2,down:false};
+let money=500,wanted=0;
+let wantedTimer=0;
+let gameOver=false;
+let lastTime=0;
+let camera={x:0,y:0};
+
+addEventListener("keydown",e=>{
+  keys[e.key.toLowerCase()]=true;
+  if([" ","arrowup","arrowdown","arrowleft","arrowright"].includes(e.key.toLowerCase()))e.preventDefault();
+  if(e.key.toLowerCase()==="e")toggleVehicle();
+  if(e.key.toLowerCase()==="r" && gameOver)respawn();
+});
+addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+canvas.addEventListener("mousemove",e=>{
+  mouse.x=e.clientX;mouse.y=e.clientY;
+});
+canvas.addEventListener("mousedown",()=>mouse.down=true);
+addEventListener("mouseup",()=>mouse.down=false);
+
+const rand=(a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+function rectHitCircle(x,y,r,rect){
+  const cx=clamp(x,rect.x,rect.x+rect.w);
+  const cy=clamp(y,rect.y,rect.y+rect.h);
+  return Math.hypot(x-cx,y-cy)<r;
+}
+
+class CityMap {
+  constructor(){
+    this.buildings=[];
+    this.parks=[];
+    this.water=[];
+    this.generate();
+  }
+
+  generate(){
+    // City blocks
+    for(let x=0;x<WORLD_W;x+=STEP){
+      for(let y=0;y<WORLD_H;y+=STEP){
+        let bx=x+ROAD+22;
+        let by=y+ROAD+22;
+        let bw=BLOCK-44;
+        let bh=BLOCK-44;
+
+        if(Math.random()<0.16){
+          this.parks.push({x:bx,y:by,w:bw,h:bh});
+          continue;
+        }
+
+        const count=3+Math.floor(Math.random()*4);
+        for(let i=0;i<count;i++){
+          let bw2=rand(65,145);
+          let bh2=rand(65,145);
+          let xx=rand(bx,bx+bw-bw2);
+          let yy=rand(by,by+bh-bh2);
+          this.buildings.push({
+            x:xx,y:yy,w:bw2,h:bh2,
+            color:["#777b80","#686d73","#8b7770","#686e7b"][Math.floor(Math.random()*4)],
+            roof:Math.random()<.5
+          });
+        }
+      }
+    }
+
+    // Small water areas
+    this.water.push({x:1820,y:1350,w:400,h:260});
+    this.water.push({x:250,y:1750,w:340,h:190});
+  }
+
+  blocked(x,y,r=12){
+    if(x<r||y<r||x>WORLD_W-r||y>WORLD_H-r)return true;
+    for(const b of this.buildings){
+      if(rectHitCircle(x,y,r,b))return true;
+    }
+    for(const p of this.parks){
+      // Parks are walkable.
+    }
+    for(const w of this.water){
+      if(rectHitCircle(x,y,r,w))return true;
+    }
+    return false;
+  }
+
+  draw(c){
+    c.fillStyle="#557b49";
+    c.fillRect(0,0,WORLD_W,WORLD_H);
+
+    // Parks
+    for(const p of this.parks){
+      c.fillStyle="#28653b";
+      c.fillRect(p.x,p.y,p.w,p.h);
+      for(let i=0;i<18;i++){
+        const tx=p.x+rand(10,p.w-10);
+        const ty=p.y+rand(10,p.h-10);
+        c.fillStyle="#174e2b";
+        c.beginPath();c.arc(tx,ty,rand(5,11),0,Math.PI*2);c.fill();
+      }
+    }
+
+    // Roads
+    c.fillStyle="#33383e";
+    for(let x=0;x<WORLD_W;x+=STEP)c.fillRect(x,0,ROAD,WORLD_H);
+    for(let y=0;y<WORLD_H;y+=STEP)c.fillRect(0,y,WORLD_W,ROAD);
+
+    // Sidewalks
+    c.fillStyle="#a5a39b";
+    for(let x=0;x<WORLD_W;x+=STEP){
+      c.fillRect(x-7,0,8,WORLD_H);
+      c.fillRect(x+ROAD,0,8,WORLD_H);
+    }
+    for(let y=0;y<WORLD_H;y+=STEP){
+      c.fillRect(0,y-7,WORLD_W,8);
+      c.fillRect(0,y+ROAD,WORLD_W,8);
+    }
+
+    // Lane markings
+    c.strokeStyle="#c8c5a0";
+    c.lineWidth=2;
+    c.setLineDash([22,20]);
+    for(let x=0;x<WORLD_W;x+=STEP){
+      c.beginPath();c.moveTo(x+ROAD/2,0);
+      c.lineTo(x+ROAD/2,WORLD_H);c.stroke();
+    }
+    for(let y=0;y<WORLD_H;y+=STEP){
+      c.beginPath();c.moveTo(0,y+ROAD/2);
+      c.lineTo(WORLD_W,y+ROAD/2);c.stroke();
+    }
+    c.setLineDash([]);
+
+    // Water
+    for(const w of this.water){
+      c.fillStyle="#277fa8";
+      c.fillRect(w.x,w.y,w.w,w.h);
+      c.strokeStyle="#64c7e6";
+      c.lineWidth=3;
+      c.strokeRect(w.x,w.y,w.w,w.h);
+    }
+
+    // Buildings
+    for(const b of this.buildings){
+      c.fillStyle="#24272a";
+      c.fillRect(b.x+7,b.y+9,b.w,b.h);
+      c.fillStyle=b.color;
+      c.fillRect(b.x,b.y,b.w,b.h);
+      c.fillStyle="#454b52";
+      c.fillRect(b.x+7,b.y+7,b.w-14,b.h-14);
+      c.fillStyle="#b4c4c9";
+      for(let wx=b.x+15;wx<b.x+b.w-10;wx+=28){
+        for(let wy=b.y+15;wy<b.y+b.h-10;wy+=30){
+          c.fillRect(wx,wy,11,9);
+        }
+      }
+    }
+  }
+}
+
+class Player {
+  constructor(){
+    this.x=300;this.y=300;
+    this.angle=0;
+    this.health=100;
+    this.armor=100;
+    this.speed=0;
+    this.car=null;
+    this.cooldown=0;
+  }
+
+  update(dt){
+    if(this.car){
+      this.x=this.car.x;
+      this.y=this.car.y;
+      this.angle=this.car.angle;
+      return;
+    }
+
+    let dx=0,dy=0;
+    if(keys.w||keys.arrowup)dy--;
+    if(keys.s||keys.arrowdown)dy++;
+    if(keys.a||keys.arrowleft)dx--;
+    if(keys.d||keys.arrowright)dx++;
+
+    if(dx||dy){
+      const length=Math.hypot(dx,dy);
+      dx/=length;dy/=length;
+      const sprint=keys.shift?1.65:1;
+      const speed=190*sprint;
+      let nx=this.x+dx*speed*dt;
+      let ny=this.y+dy*speed*dt;
+
+      if(!city.blocked(nx,this.y,12))this.x=nx;
+      if(!city.blocked(this.x,ny,12))this.y=ny;
+      this.angle=Math.atan2(dy,dx);
+    }
+
+    this.cooldown-=dt;
+    if(mouse.down&&this.cooldown<=0){
+      shoot();
+      this.cooldown=.22;
+    }
+  }
+
+  draw(c){
+    c.save();
+    c.translate(this.x,this.y);
+    c.rotate(this.angle);
+    c.fillStyle="#202020";
+    c.beginPath();c.arc(0,0,12,0,Math.PI*2);c.fill();
+    c.fillStyle="#f2c18b";
+    c.beginPath();c.arc(0,0,8,0,Math.PI*2);c.fill();
+    c.fillStyle="#3984d8";
+    c.fillRect(-8,-5,16,10);
+    c.fillStyle="#333";
+    c.fillRect(5,-2,15,4);
+    c.restore();
+  }
+}
+
+class Car {
+  constructor(x,y,angle=0,police=false,traffic=false){
+    this.x=x;this.y=y;
+    this.angle=angle;
+    this.speed=0;
+    this.health=100;
+    this.maxHealth=100;
+    this.police=police;
+    this.traffic=traffic;
+    this.occupied=false;
+    this.damage=0;
+    this.width=38;
+    this.height=22;
+    this.turnTimer=rand(2,6);
+    this.smoke=0;
+  }
+
+  update(dt){
+    if(this.occupied){
+      const forward=(keys.w||keys.arrowup)?1:0;
+      const reverse=(keys.s||keys.arrowdown)?1:0;
+      this.speed+=forward*330*dt;
+      this.speed-=reverse*440*dt;
+      this.speed*=Math.pow(.985,dt*60);
+      this.speed=clamp(this.speed,-140,390);
+
+      let steer=0;
+      if(keys.a||keys.arrowleft)steer=-1;
+      if(keys.d||keys.arrowright)steer=1;
+      this.angle+=steer*2.4*dt*(this.speed/200);
+    } else if(this.traffic||this.police){
+      this.aiDrive(dt);
+    }
+
+    if(!this.occupied){
+      this.speed*=Math.pow(.994,dt*60);
+    }
+
+    const nx=this.x+Math.cos(this.angle)*this.speed*dt;
+    const ny=this.y+Math.sin(this.angle)*this.speed*dt;
+
+    if(city.blocked(nx,ny,18)){
+      this.speed*=-.25;
+      this.health-=Math.abs(this.speed)*.045;
+      this.damage++;
+      this.smoke=1;
+    }else{
+      this.x=clamp(nx,20,WORLD_W-20);
+      this.y=clamp(ny,20,WORLD_H-20);
+    }
+
+    if(this.health<=0){
+      this.speed=0;
+      this.smoke=1;
+    }
+
+    if(this.smoke>0)this.smoke-=dt*.12;
+  }
+
+  aiDrive(dt){
+    if(this.police){
+      const target=player;
+      const desired=Math.atan2(target.y-this.y,target.x-this.x);
+      let diff=Math.atan2(Math.sin(desired-this.angle),Math.cos(desired-this.angle));
+      this.angle+=clamp(diff,-2*dt,2*dt);
+      this.speed=clamp(this.speed+150*dt,0,260);
+      return;
+    }
+
+    // Traffic follows road lanes.
+    this.turnTimer-=dt;
+    if(this.turnTimer<=0){
+      this.turnTimer=rand(3,6);
+      if(Math.random()<.4){
+        this.angle+=Math.PI/2*(Math.random()<.5?1:-1);
+      }
+    }
+    this.speed=100;
+    const vertical=Math.abs(Math.sin(this.angle))>.5;
+    const lane=ROAD/2;
+    if(vertical){
+      this.x=Math.round(this.x/STEP)*STEP+lane;
+    }else{
+      this.y=Math.round(this.y/STEP)*STEP+lane;
+    }
+  }
+
+  draw(c){
+    c.save();
+    c.translate(this.x,this.y);
+    c.rotate(this.angle);
+    c.fillStyle="#171717";
+    c.fillRect(-20,-12,40,24);
+    c.fillStyle=this.police?"#e8e8ed":this.traffic?"#"+this.color:"";
+    if(!this.police&&!this.traffic)c.fillStyle="#d88c35";
+    if(this.traffic&&this.color)c.fillStyle=this.color;
+    c.fillRect(-17,-9,34,18);
+    c.fillStyle="#8bd4ed";
+    c.fillRect(0,-8,10,16);
+    c.fillStyle="#111";
+    c.fillRect(-14,-13,8,4);
+    c.fillRect(8,-13,8,4);
+    c.fillRect(-14,9,8,4);
+    c.fillRect(8,9,8,4);
+    if(this.police){
+      c.fillStyle="#e22";
+      c.fillRect(-4,-10,5,4);
+      c.fillStyle="#268bff";
+      c.fillRect(1,-10,5,4);
+    }
+    c.restore();
+
+    if(this.health<100){
+      c.fillStyle="#111";
+      c.fillRect(this.x-20,this.y-22,40,5);
+      c.fillStyle=this.health<35?"red":"lime";
+      c.fillRect(this.x-20,this.y-22,40*clamp(this.health/100,0,1),5);
+    }
+    if(this.smoke>0){
+      c.fillStyle="#9999";
+      c.beginPath();c.arc(this.x+rand(-10,10),this.y-25,rand(5,11),0,Math.PI*2);c.fill();
+    }
+  }
+}
+
+class NPC {
+  constructor(){
+    this.x=rand(40,WORLD_W-40);
+    this.y=rand(40,WORLD_H-40);
+    this.angle=rand(0,Math.PI*2);
+    this.speed=rand(25,55);
+    this.timer=rand(1,4);
+    this.alive=true;
+    this.scared=0;
+    this.color=["#e8b84d","#e55e5e","#63a5db","#b58bce","#ddd"][Math.floor(Math.random()*5)];
+  }
+
+  update(dt){
+    if(!this.alive)return;
+    this.timer-=dt;
+    this.scared-=dt;
+
+    if(this.scared>0){
+      this.angle=Math.atan2(this.y-player.y,this.x-player.x);
+      this.speed=125;
+    }else if(this.timer<=0){
+      this.angle=rand(0,Math.PI*2);
+      this.speed=rand(25,55);
+      this.timer=rand(2,5);
+    }
+
+    const nx=this.x+Math.cos(this.angle)*this.speed*dt;
+    const ny=this.y+Math.sin(this.angle)*this.speed*dt;
+    if(!city.blocked(nx,ny,9)){
+      this.x=nx;this.y=ny;
+    }else{
+      this.angle+=Math.PI/2;
+    }
+
+    if(dist(this,player)<100&&wanted>0)this.scared=1;
+  }
+
+  draw(c){
+    if(!this.alive)return;
+    c.fillStyle="#171717";
+    c.beginPath();c.arc(this.x,this.y,9,0,Math.PI*2);c.fill();
+    c.fillStyle=this.color;
+    c.fillRect(this.x-6,this.y-7,12,14);
+    c.fillStyle="#f0c59a";
+    c.beginPath();c.arc(this.x,this.y-5,5,0,Math.PI*2);c.fill();
+  }
+}
+
+class Bullet {
+  constructor(x,y,angle){
+    this.x=x;this.y=y;
+    this.vx=Math.cos(angle)*650;
+    this.vy=Math.sin(angle)*650;
+    this.life=1;
+  }
+
+  update(dt){
+    this.x+=this.vx*dt;
+    this.y+=this.vy*dt;
+    this.life-=dt;
+
+    if(city.blocked(this.x,this.y,2))this.life=0;
+
+    for(const npc of npcs){
+      if(npc.alive&&dist(this,npc)<13){
+        npc.alive=false;
+        this.life=0;
+        wanted=Math.min(5,wanted+1);
+        wantedTimer=15;
+        money=Math.max(0,money-25);
+        break;
+      }
+    }
+
+    for(const car of cars){
+      if(dist(this,car)<23){
+        car.health-=20;
+        car.smoke=1;
+        this.life=0;
+        if(car.police){
+          wanted=Math.min(5,wanted+1);
+          wantedTimer=20;
+        }
+        break;
+      }
+    }
+  }
+
+  draw(c){
+    c.fillStyle="#ffdf75";
+    c.beginPath();c.arc(this.x,this.y,3,0,Math.PI*2);c.fill();
+  }
+}
+
+const city=new CityMap();
+const player=new Player();
+const cars=[];
+const npcs=[];
+const bullets=[];
+const particles=[];
+
+function randomTrafficCar(){
+  const vertical=Math.random()<.5;
+  const x=vertical?
+    Math.round(rand(0,WORLD_W)/STEP)*STEP+ROAD/2:
+    rand(0,WORLD_W);
+  const y=vertical?
+    rand(0,WORLD_H):
+    Math.round(rand(0,WORLD_H)/STEP)*STEP+ROAD/2;
+  const angle=vertical?(Math.random()<.5?Math.PI/2:-Math.PI/2):(Math.random()<.5?0:Math.PI);
+  const car=new Car(x,y,angle,false,true);
+  car.color=["d44c42","4585c9","d8d8d8","d5b344","4d9c64"][Math.floor(Math.random()*5)];
+  return car;
+}
+
+for(let i=0;i<15;i++)cars.push(randomTrafficCar());
+for(let i=0;i<35;i++)npcs.push(new NPC());
+
+function shoot(){
+  if(gameOver||player.car)return;
+  const wx=mouse.x+camera.x;
+  const wy=mouse.y+camera.y;
+  const angle=Math.atan2(wy-player.y,wx-player.x);
+  bullets.push(new Bullet(player.x,player.y,angle));
+}
+
+function toggleVehicle(){
+  if(gameOver)return;
+  if(player.car){
+    player.car.occupied=false;
+    player.car=null;
+    return;
+  }
+
+  let nearest=null,best=65;
+  for(const car of cars){
+    const d=dist(player,car);
+    if(d<best&&car.health>0&&!car.occupied){
+      best=d;nearest=car;
+    }
+  }
+  if(nearest){
+    nearest.occupied=true;
+    player.car=nearest;
+  }
+}
+
+function damagePlayer(amount){
+  const absorbed=Math.min(player.armor,amount*.65);
+  player.armor-=absorbed;
+  player.health-=amount-absorbed;
+  if(player.health<=0){
+    player.health=0;
+    gameOver=true;
+    document.getElementById("message").textContent="WASTED — PRESS R TO RESPAWN";
+  }
+}
+
+function respawn(){
+  gameOver=false;
+  player.x=300;player.y=300;
+  player.health=100;player.armor=100;
+  player.car=null;
+  wanted=0;
+  document.getElementById("message").textContent="";
+}
+
+function update(dt){
+  if(gameOver)return;
+
+  player.update(dt);
+
+  for(const car of cars){
+    if(car.health>0)car.update(dt);
+  }
+
+  for(const npc of npcs)npc.update(dt);
+  for(const b of bullets)b.update(dt);
+
+  for(let i=bullets.length-1;i>=0;i--){
+    if(bullets[i].life<=0)bullets.splice(i,1);
+  }
+
+  // Wanted level and police
+  if(wanted>0){
+    wantedTimer-=dt;
+    if(wantedTimer<=0){
+      wanted=Math.max(0,wanted-1);
+      wantedTimer=12;
+    }
+  }
+
+  const police=cars.filter(c=>c.police);
+  const required=Math.min(wanted,5);
+  while(police.length<required){
+    const angle=rand(0,Math.PI*2);
+    const p=new Car(
+      clamp(player.x+Math.cos(angle)*500,30,WORLD_W-30),
+      clamp(player.y+Math.sin(angle)*500,30,WORLD_H-30),
+      angle,true,false
+    );
+    cars.push(p);
+    police.push(p);
+  }
+
+  for(const car of police){
+    if(dist(car,player)<30&&car.health>0){
+      damagePlayer(12*dt);
+    }
+  }
+
+  // Pedestrians react to nearby cars
+  for(const npc of npcs){
+    if(!npc.alive)continue;
+    for(const car of cars){
+      if(Math.abs(car.speed)>120&&dist(npc,car)<35){
+        npc.scared=2;
+        break;
+      }
+    }
+  }
+
+  // Camera follows player
+  camera.x=clamp(player.x-W/2,0,WORLD_W-W);
+  camera.y=clamp(player.y-H/2,0,WORLD_H-H);
+
+  // Update HUD
+  document.getElementById("health").style.width=player.health+"%";
+  document.getElementById("armor").style.width=player.armor+"%";
+  document.getElementById("money").textContent="$"+money;
+  document.getElementById("stars").textContent="★".repeat(wanted)+"☆".repeat(5-wanted);
+  document.getElementById("status").textContent=player.car?"DRIVING":"ON FOOT";
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  ctx.save();
+  ctx.translate(-camera.x,-camera.y);
+
+  city.draw(ctx);
+
+  for(const npc of npcs)npc.draw(ctx);
+  for(const car of cars)car.draw(ctx);
+  for(const b of bullets)b.draw(ctx);
+
+  if(!player.car)player.draw(ctx);
+
+  // Interaction prompt
+  if(!player.car){
+    let near=false;
+    for(const car of cars){
+      if(dist(player,car)<65&&car.health>0)near=true;
+    }
+    if(near){
+      ctx.fillStyle="white";
+      ctx.font="bold 15px Arial";
+      ctx.fillText("PRESS E TO ENTER VEHICLE",player.x-90,player.y-35);
+    }
+  }
+
+  ctx.restore();
+  drawMiniMap();
+}
+
+function drawMiniMap(){
+  const c=mapCtx;
+  c.clearRect(0,0,155,155);
+  c.fillStyle="#557b49";
+  c.fillRect(0,0,155,155);
+
+  const scale=155/WORLD_W;
+  c.fillStyle="#353a40";
+
+  for(let x=0;x<WORLD_W;x+=STEP){
+    c.fillRect(x*scale,0,ROAD*scale,155);
+  }
+  for(let y=0;y<WORLD_H;y+=STEP){
+    c.fillRect(0,y*scale,155,ROAD*scale);
+  }
+
+  c.fillStyle="#277fa8";
+  for(const w of city.water){
+    c.fillRect(w.x*scale,w.y*scale,w.w*scale,w.h*scale);
+  }
+
+  for(const car of cars){
+    if(car.police){
+      c.fillStyle="#ff3333";
+      c.fillRect(car.x*scale,car.y*scale,3,3);
+    }
+  }
+
+  c.fillStyle="#fff";
+  c.beginPath();
+  c.arc(player.x*scale,player.y*scale,4,0,Math.PI*2);
+  c.fill();
+
+  c.strokeStyle="#fff";
+  c.strokeRect(camera.x*scale,camera.y*scale,W*scale,H*scale);
+}
+
+function loop(timestamp){
+  const dt=Math.min((timestamp-lastTime)/1000||0,.04);
+  lastTime=timestamp;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
